@@ -1,281 +1,129 @@
 # dsh-bilibili
 
-[**English**](README.md) | **中文**
+[English](README.md) · **中文** · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+给 DeepSeek Harness（DSH）的 Agent 发一个 B 站链接，就能针对某一刻提问，或把整段视频整理成带时间戳的笔记。
 
-DeepSeek Harness 工具插件：给 Agent 添加 `bilibili_extract` 工具。发一个 B 站链接，Agent 自动提取视频文字信息（文稿/评论/弹幕）并按需抓取关键帧，完成总结分析。
+**先读文稿，再按需看画面。** 主 Agent 读字幕或转写，判断哪些操作、图表和对比缺少信息，再去对应时间点抓帧核实。纯口播可以只读文字。无需额外视觉模型，默认不请求弹幕。
 
-> 本插件不打包任何第三方二进制或模型；所调用的开源项目与服务见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+## 安装和升级
 
----
+使用符合 DSH 要求的 Node.js 和 pnpm。插件声明的 DSH 版本范围为 `>=0.1.0-rc.6 <0.3.0-0`。抓帧和本地转写需要在 `PATH` 中提供 FFmpeg。插件不附带模型或可执行程序，详情见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## ✨ 特性
-
-- **文字信息全量提取**：元数据、完整字幕文稿（带时间戳，长文稿截断保留全文时间索引）、热门评论（含楼中楼）、弹幕（高频 + **密度峰时间线样本**，片头弹幕不霸榜）；**无字幕轨的视频默认用必剪 ASR 转写**（B站播放器「实时AI字幕」同款能力，匿名可用，24h 缓存），也可切换到本地引擎——**sherpa-onnx（中文推荐，SenseVoice）** 或 **whisper.cpp**（通用），离线可用、适配不同配置；单个信息源失败不影响整体（各自降级为空并带 note）；
-- **可选帧图视觉描述**：无视觉能力的主模型也能「看到」画面——帧图可交给本地 **Ollama / llama.cpp**（Qwen3-VL 2B/4B/8B 三档）或任意 OpenAI 兼容视觉接口转成文字描述，报告按需引用配图；
-- **自动选帧（纯画面信号）**：场景切换检测（>20 分钟自动切抽样式），按时间分桶分散到全片，再按最大空档补齐，5 秒去重；**不做关键词猜测**——判断「文稿哪里不完整、必须看画面」是语义分析，交给主 Agent 的两段式提示词完成；
-- **清晰帧优选**：抓帧时在目标时间点 ±1.5s 内用 FFmpeg `blurdetect` 逐帧测模糊度，**自动选最清晰的那一帧**——动画入场、运动模糊、淡入淡出的糊帧会被跳过；
-- **两段式工作流**：模型先读文稿（秒级、零下载），再带 `timestamps` 定向抓帧——每帧自动配附近字幕，视频 24h 缓存复用，多轮迭代不重复下载；模型以「`[建议抓帧] mm:ss`」固定格式显式回报需要画面的时刻；
-- **输出模板可替换**：内置简洁总结模板（省时 + 可转发），`summaryTemplate` 配置可指向任意自定义模板文件；
-- **下载优先抓帧**：视频先下载到本地再从本地文件抓帧（≤30 分钟 / ≤800MB），失败或超限自动回退远程逐帧；
-- **健壮**：B 站 412 限流指数退避重试；无字幕自动识别「需登录」并提示配置 SESSDATA；ffmpeg 无管道调用，任何环境可跑。
-
----
-
-## 🚀 安装
-
-前置：Node 18+、`ffmpeg` 在 PATH 中、`pnpm`。
-
-**兼容性**：DeepSeek Harness `>=0.1.0-rc.6 <0.3.0`（以 `engines.dsh` 声明）。DSH 在安装和 profile 启动时都会检查这个范围，不覆盖当前 DSH 版本的插件会被拒绝安装或被静默跳过——v0.7.x 及更早版本在 DSH 0.2.x 上已无法加载，请升级到 v0.8.0+。
+从 GitHub 安装默认分支的版本。
 
 ```sh
-# 方式一：从 GitHub 安装（推荐）
-dsh plugin --profile web add git+https://github.com/CZX2244/dsh-bilibili
-
-# 方式二：本地目录（开发用，link 模式改代码即生效）
-dsh plugin --profile web add ./dsh-bilibili
-
-# 重启 web profile（dsh web），新会话中即可使用 bilibili_extract 工具
-```
-
-**升级插件**：开启 HMR（官方 profile 默认开启）时，DSH 拒绝在已安装的包上覆盖安装（`already-installed`），需先移除再安装：
-
-```sh
-dsh plugin --profile web remove dsh-bilibili
 dsh plugin --profile web add git+https://github.com/CZX2244/dsh-bilibili
 ```
 
-安装后工具自动进入 Agent 的工具链：用户在对话里发 B 站链接（`bilibili.com/video/BV...`、`b23.tv` 短链或裸 BV 号），模型即可调用它分析。插件同时注册 `bilibili_login` 工具（B站扫码登录）和 `bilibili_doctor` 工具（环境体检，见下）。
+要安装指定版本，可先下载该版本的源码并解压，在解压目录的上一级执行以下命令。目录名按实际情况替换，安装后保留源码目录。
 
----
-
-## 🩺 环境体检（首用自动排查）
-
-首次提取前，插件会自动做一次**三层环境排查**，报告缓存约 1 小时（相关配置变化自动失效）；缺什么才提示装什么，避免重复安装、二次下载与白付流量：
-
-| 层 | 检查项 | 出问题时的行为 |
-|---|---|---|
-| 本地依赖 | ffmpeg / whisper-cli / sherpa-onnx 二进制、模型与 tokens 文件、视觉服务端点、输出目录可写 | **ffmpeg 缺失 → 直接跳过视频下载与抓帧**（不再先下 800MB 再报 spawn 错误）；本地 ASR 未就绪 → **下载音频之前**跳过，不再白付下载/转码 |
-| 配置 | `asrProvider` 合法性、sherpa/whisper 必填项齐全性、visionBaseUrl 解析 | 非法/缺项标 `error`/`warn`，并给出补齐建议 |
-| 云端 | B站主 API、必剪 ASR、登录服务连通性；SESSDATA 有效性（nav `isLogin` 实测，而非只看文件存在） | 不可达/失效标 `unreachable`/`warn`；B站主 API 不可达时明确提示「插件整体不可用」（本地引擎的音频流同样来自 playurl 接口） |
-
-- 体检结果附在每次提取结果里（`Environment check` 段），有问题时 Agent 会把**处理建议**转达给用户；全部通过时一行带过；
-- `bilibili_doctor` 工具可随时手动复查，`refresh=true` 强制重检（安装/更新依赖或改配置后使用）；
-- 探针只做存在性/可达性检查：**不提交真实转写任务、不下载任何媒体**，单项失败只降级不阻塞提取；
-- 体检报告不含任何原始凭证（SESSDATA 只显示有效性）。
-
----
-
-## 🔑 扫码登录（拿到需要登录的字幕文稿）
-
-部分视频的 AI 字幕轨需要登录才能读取（匿名请求返回 `need_login_subtitle`），登录后 `bilibili_extract` 能直接拿到**完整官方文稿**。三种方式：
-
-1. **聊天内扫码（推荐）**：对 AI 说「登录 B 站」，Agent 调用 `bilibili_login(action=start)` 生成二维码（**本地生成**：聊天内显示字符二维码，也可打开返回的本地 PNG；登录链接含会话 key，绝不发给第三方二维码服务），用手机 B 站 App 扫码并点确认，再调 `action=poll` 等待结果。成功后 SESSDATA 自动保存到插件目录 `.sessdata.json`（仅本人可读，0600），**后续提取自动生效，无需重启**。
-2. **手动保存 Cookie**：浏览器开发者工具复制 `SESSDATA` 值，让 AI 调用 `bilibili_login(action=save, sessdata='...')`，或直接填到配置 `sessdata`（需重启 profile）。
-3. **退出登录**：`bilibili_login(action=logout)` 删除本地凭证；`action=status` 查看当前登录状态（SESSDATA 已脱敏显示）。
-
-> 安全提示：凭证以明文保存在插件目录 `.sessdata.json`（已加入 .gitignore）。SESSDATA 等同于账号登录态，请勿把该文件发给他人；不要直接在对话里粘贴完整 Cookie（工具输出与状态查询均只显示脱敏值）。
-
----
-
-## 🎨 自定义输出模板
-
-输出格式是插件的**可替换零件**：数据（文稿/帧/弹幕/评论）由工具提供，长什么样由模板决定。
-
-- **内置默认**：`templates/summary.md` —— 简洁的「省时间」总结（一句话总结 → 带时间戳要点 → 值得看的片段 → 可转发的分享语）；
-- **内置备选**：`templates/timeline.md` —— 通用时间轴式（主标题 → 开场钩子 → 时间轴分段小标题 + 内嵌时间戳要点 → 配图锚点 → 结尾结论），配图能配就配、配不了不强凑；
-- **换模板**：在配置里设 `summaryTemplate: 'C:/path/我的模板.md'`，指向你自己的模板文件；
-- **改默认**：直接编辑插件目录里的 `templates/summary.md`；
-- 模板会**原样**拼进系统提示——模板里写 `{{占位符}}` 也没问题（该段落已关闭 DSH 的严格提示词变量插值）；
-- **无效路径自动回退**内置模板，工具永不因模板问题失效。
-
-如需更丰富的输出格式（学习笔记/评测表/时间线/复习卡等），可安装配套技能 `bilibili-video-analyzer`（A-K 格式目录），Agent 会按用户需求选用。
-
----
-
-## 🧠 推荐工作流（两段式，主路径：提示词驱动）
-
-**抓帧不是靠关键词自动猜，而是由主 Agent 用系统提示里的一套分析提示词，读完文稿后自己判断**哪些位置「离开画面就不完整」、必须看画面。系统提示内置的「内容完整性检查」教模型找五类信息缺失——**指代悬空 / 结论先行 / 操作无口述 / 无声演示 / 视觉对比**，并显式回报：
-
-```
-① bilibili_extract(url, extract_frames: false)      # 只拿文字，秒级、零下载
-② agent 逐段检查文稿的「信息缺失」位置，确定必须看画面的时间点
-③ agent 在回复末尾以 [建议抓帧] mm:ss 理由 列出清单，再带 timestamps 定向抓帧——插件先在该时间点 ±4s 内用 FFmpeg 场景检测**对齐到画面变化最明显的帧**，再在 ±1.5s 内用 blurdetect **选最清晰的帧**（语义定位 → 画面精修 → 清晰度把关）
-④ 依据帧的 description/citation_hint（或 read_image）判断报告里引用哪些图
+```sh
+dsh plugin --profile web add ./dsh-bilibili-0.9.0
 ```
 
-> 兜底：**单次调用**（不传 `timestamps`）时，插件才用自动选帧——纯画面信号：场景切换（>20 分钟抽样式），按等长时间桶各取一个峰值（片头密集剪辑不会占满名额），再按最大空档补齐。这是给「模型没走两段式」时的保险，不包含任何关键词猜测。
+若升级时提示 `already-installed`，先检查下文的旧登录迁移说明。移除旧版可能同时删除旧登录文件。确认可以重新扫码后，执行 `dsh plugin --profile web remove dsh-bilibili`，再用选定方式安装。重启 `web` profile 并新建会话。
 
-> 精度说明：帧实际时间与请求时间可能存在最多约 ±0.5s 偏差（快速 seek 依赖关键帧间隔），叠加场景对齐与清晰帧精修后偏差更大——精确时刻以报告中的「原始请求」标注为准。
+## 在对话里使用
 
----
+支持视频网址、`b23.tv` 短链或 BV 号。`?p=2` 指定第 2 分 P。文稿、时长、弹幕和抓帧以该分 P 为准，评论属于整条投稿。
 
-## 🔧 配置
+- **全片笔记**　“把这个视频整理成章节笔记，有关键步骤时核对画面，标出没读到的部分。”
+- **局部问答**　“第 35 分钟的图表里，哪一列是实测值？给我对应时间。”
+- **回查**　“再查一下刚才视频 03:20 附近的截图，按钮到底叫什么？”
+- **观众反馈**　“单独总结一下弹幕里观众的主要疑问。”
 
-默认值写在 `cordis.patch.yml`，可在 `$DSH_HOME/profiles/web/cordis.patch.yml` 覆盖（后写覆盖整行 config）：
+遇到字幕缺失、抓帧失败或服务不可用，可让 Agent 调用 `bilibili_doctor(refresh=true)` 复查依赖、配置和服务连通性。常规体检结果约缓存一小时。体检成功不能保证具体视频可以访问。
+
+## 登录和本地数据
+
+同一 DSH 主目录下的所有新版 profile 共享 B 站登录。可匿名访问，部分视频或字幕需要登录。
+
+| `bilibili_login` 操作 | 行为 |
+| --- | --- |
+| `start`、`poll` | 生成本地二维码，用 B 站 App 扫码确认后轮询完成登录。 |
+| `status`、`logout` | 查看共享登录状态，或让这些 profile 从下次请求起恢复匿名访问。 |
+| `migrate` | 在 DSH 主会话中选择仍可读取的旧插件 `.sessdata.json` 或当前 profile 的旧 `sessdata` 配置，确认后才共享。找不到来源或客户端不支持确认时请重新扫码。 |
+
+登录凭证以明文保存在 `<DSH_HOME>/dsh-bilibili/login-state.json`。请限制目录访问权限，勿在聊天、截图、问题报告或仓库中粘贴 Cookie、登录二维码和密钥。
+
+## 分段读取与定向抓帧
+
+DSH 模型根据问题选择读取方式。插件提供文稿片段、覆盖范围和续读位置。模型需要实际调用工具才能读完后面的内容。完整笔记应核对所有页面，读取失败时注明未覆盖的部分。
+
+| 目标 | `bilibili_extract` 参数示例 |
+| --- | --- |
+| 全片笔记 | `url: "...?p=2", full_notes: true, extract_frames: false` |
+| 接着读 | 保留原 URL 和筛选条件，传入上次返回的 `transcript_cursor`。全片笔记继续传 `full_notes: true` |
+| 查询第 35 分钟 | `transcript_at: 2100`，读取前后各 30 秒的字幕 |
+| 查找关键词 | `transcript_query: "售价"`，查找所有命中以及前后各两条字幕 |
+| 快速了解内容 | `transcript_overview: true`，在整个分 P 的文稿中均匀选取至多 36 条字幕 |
+| 查看画面 | `timestamps: [125, 2100]`，单位为秒，需要启用抓帧 |
+| 用户明确询问弹幕或观众反应 | `include_danmaku: true, extract_frames: false`，仅本次获取所选分 P 的弹幕样本 |
+
+普通笔记不请求弹幕接口，评论区照常获取。只有不带文稿筛选、续读游标和抓帧时间的调用可以开启弹幕。直接调用 JS 的 `extractAll` 时传入 `includeDanmaku: true`。返回的 `danmaku.requested` 表示是否发起了请求，跳过不代表视频没有弹幕。弹幕仅代表观众样本，不能用于补全文稿或核实事实。
+
+时间、关键词、速览三种筛选互斥。局部读取和续读跳过评论、弹幕和自动抓帧。检索只做文本匹配，不能保证命中同义词或转写错误的词。遇到矛盾或找不到证据，扩大范围或去掉筛选条件从头读完。
+
+每页最多 24,000 个 UTF-16 代码单元，优先在时间段之间分页。返回值中的 `transcript_page.next_cursor` 为 `null` 时，当前选区已读到末尾。切换分 P、登录状态或文稿内容变化后需重新读取。直接调用 JS 的 `extractAll` 时，默认保留原始 `transcript`，另可传入 `transcriptRequest: { at, query, overview, cursor }` 选择片段。
+
+字幕空档只代表这段时间没有字幕记录。先检查操作步骤、图表数据和对比信息缺口，再按需抓帧。启用本地处理时，插件可在目标前后 4 秒内查找场景变化，再做清晰帧优选。定向抓帧保留原请求 `requested_time` 和调整后的 FFmpeg 定位秒数 `time`。实际解码帧的时间可能不同。相邻字幕共用边界时优先取新开始的字幕。只将实际看过或有可靠视觉描述的细节写入笔记。
+
+### 全片续读与画面核查
+
+全片任务用 `full_notes: true` 标明意图。插件在同一 DSH 轮次中追踪连续返回的文稿范围。仅当任务明确、还有下一页且模型正常准备结束时，最多追加一次续读提醒。局部问题、速览、仅抓帧、取消、续读失败和无法判断投递情况的嵌套调用不触发提醒。提醒不能撤回已显示的初稿或保证模型理解全文。无法读完时，笔记应标明未覆盖的文稿范围。
+
+定向抓帧可传 `timestamps: [200, 360]` 和 `frame_goals: ["确认按钮名", "核对电压"]`。用返回的帧 ID 调用 `bilibili_evidence`，每次都传同一 `url` 并保留分 P。回查仍需联网核对视频和 CID。
+
+| action | 用途 |
+| --- | --- |
+| `lookup` | 按 `at` 秒数查前后 5 秒的记录，或按 `frame_ids` 精确查找。每次最多返回 20 项。 |
+| `describe` | 只把指定 `frame_ids` 的有效原图交给当前 profile 配置的视觉服务。 |
+| `recheck` | 一次提交所有存疑的原始 `frame_ids`。同一轮最多补抓一批，跳过常规时间合并和场景偏移。补抓结果不能再触发补抓。 |
+| `confirm` | 传 `frame_ids`、`status`（`verified` 或 `unverified`）、`source`（`direct`、`assisted`、`both` 或 `unavailable`）与简短的 `fact`。仅将结论相同的帧放在一起。 |
+
+核查记录保存在 `<DSH_HOME>/dsh-bilibili/evidence/`，同一登录状态下所有 profile 可跨会话回查。目标和结论以明文保存，不要填入私人对话或密钥。记录从创建起有效 24 小时，读取、识图、回填均不续期，后续访问会清理过期记录。退出或换号后旧记录不可复用。截图独立存放，原图丢失时只保留历史信息。主模型未回填的成功抓帧标为 `pending`。仍有冲突时应写明来源、时间及未核实原因。
+
+### 文稿缓存
+
+原生字幕及原生章节、语音转写结果分别保存在 `<framesDir>/<BV>/<CID>/cache/<登录范围>/`，默认根目录为系统临时目录下的 `dsh-bilibili`。文本以本地 JSON 文件保存，请选用自己可控的目录。登录版本、匿名状态和分 P 分开存储，转写结果还按引擎配置区分。
+
+缓存写入后 24 小时内可跨会话复用，读取不续期。再次访问同一分 P 时，插件清理该分 P 已过期的文稿。退出登录后不会通过插件复用旧账号的文稿，但文件可能保留到清理时。缓存损坏时重新获取，写入失败仍返回本次结果。每次调用仍需联网确认视频及分 P。
+
+普通提取启用抓帧且未传入时间点时，插件按场景变化和时间间隔自动选帧。定向抓帧时，插件按时间排序，合并与上个保留时间点相距不超过 5 秒的请求，再应用帧数上限。
+
+场景对齐和清晰度筛选可能改变实际抓帧时间。偏移达到 0.5 秒时，结果同时标出原始请求时间。
+
+## 配置
+
+默认值见 [cordis.patch.yml](cordis.patch.yml)。在 `<DSH_HOME>/profiles/web/cordis.patch.yml` 中按插件 ID 覆盖，例如关闭在线转写并限制每次抓帧数量。
 
 ```yaml
 - override:
     - id: bilibili
       config:
-        sessdata: ''                 # 可选，B站 SESSDATA；留空时自动读取 bilibili_login 保存的 .sessdata.json
-        commentLimit: 20             # 评论抓取数量上限
-        maxFrames: 6                 # 最大抓帧数
-        extractFrames: true          # 是否抓帧（false = 纯文字模式）
-        downloadVideo: true          # 抓帧前先下载视频到本地（推荐）
-        keepVideo: false             # true = 永久保留下载的视频文件
-        maxVideoMinutes: 30          # 超过此时长的视频不下载，远程逐帧
-        maxDownloadMb: 800           # 下载大小上限（MB）
-        quality: 32                  # 16=360p 32=480p 64=720p 80=1080p
-        detectScenes: true           # 场景切换检测（>20 分钟自动切抽样式）
-        sceneThreshold: 0.4          # 场景切换阈值 0-1，越大越严格
-        sharpFrames: true            # 清晰帧优选：目标时间点 ±1.5s 内 blurdetect 选最清晰帧
-        asrProvider: 'bcut'          # ASR 引擎：bcut(必剪,默认) | sherpa-onnx(中文推荐) | whisper-local | auto | none
-        sherpaBin: ''                # sherpa-onnx-offline 可执行文件路径
-        sherpaModel: ''              # sherpa 模型 onnx 路径（SenseVoice/Paraformer）
-        sherpaModelType: 'sense-voice'  # sense-voice | paraformer | zipformer2-ctc
-        sherpaTokens: ''             # sherpa tokens.txt 路径
-        sherpaThreads: 0             # sherpa CPU 线程数（0=自动）
-        whisperBin: 'whisper-cli'    # whisper.cpp 可执行文件（PATH 或绝对路径）
-        whisperModel: 'medium'       # 模型三档：small(低) / medium(中) / large-v3(高)，或 ggml-*.bin 路径
-        whisperModelDir: ''          # 模型目录，留空 = <whisperBin 同目录>/models
-        whisperLanguage: 'zh'        # 转写语言
-        whisperThreads: 0            # whisper CPU 线程数（0=自动）
-        visionProvider: 'none'       # 帧图视觉描述：none(默认) | ollama | llama-cpp | openai-compatible
-        visionBaseUrl: ''            # 视觉服务地址，留空且 ollama = http://localhost:11434/v1
-        visionModel: 'medium'        # 三档：low(2B) / medium(4B) / high(8B)，或显式模型名
-        visionApiKey: ''             # 云端视觉 API Key（本地留空）
-        visionPrompt: ''             # 识图提示词（留空 = 按模型自动选内置提示词）
-        visionPromptByModel: {}      # 分模型提示词覆盖（显式模型名 / low / medium）
-        visionMaxFrames: 6           # 最多描述几张帧（与 maxFrames 对齐）
-        framesDir: ''                # 帧图输出目录，留空 = 系统临时目录/dsh-bilibili/<bvid>
-        summaryTemplate: ''          # 输出模板路径，留空 = 内置 templates/summary.md
-        timeoutMs: 300000            # 工具整体超时（毫秒）
+        asrProvider: 'none'
+        maxFrames: 4
 ```
 
-### 本地 ASR 转写（可选，中文推荐 sherpa-onnx）
+| 用途 | 设置 |
+| --- | --- |
+| 提取 | `commentLimit` 默认 20，`maxFrames` 默认 6，`timeoutMs` 默认 300000。`extractFrames` 控制常规抓帧，`framesDir` 指定输出根目录。 |
+| 视频 | `downloadVideo` 默认开启。默认上限为 `maxVideoMinutes: 30`、`maxDownloadMb: 800`，`quality: 32`。下载失败或超过限制时尝试远程抓帧。`keepVideo` 默认关闭，定向抓帧仍可复用 24 小时内的本地视频。 |
+| 选帧 | `detectScenes` 开启场景检测，`sceneThreshold` 默认 0.4。`sharpFrames` 使用 FFmpeg 的 `blurdetect`，在明确切换点之后最多查找 1.5 秒，其他位置前后各查找 1.5 秒，同等清晰时选择离目标更近的帧。 |
+| 无可用字幕时 | `asrProvider` 默认 `bcut`，将音频地址提交给必剪在线转写。`none` 禁用转写。`auto` 依次尝试必剪、sherpa-onnx、whisper.cpp。本地转写仍需联网获取音频。 |
+| 本地转写 | 选 `sherpa-onnx` 时设置 `sherpaBin`、`sherpaModel`、`sherpaTokens` 和匹配的 `sherpaModelType`。选 `whisper-local` 时设置 `whisperBin` 和 `whisperModel`，后者可填模型文件路径，或配合 `whisperModelDir` 使用档位名。 |
+| 视觉辅助 | `visionProvider` 默认为 `none`。`ollama` 默认连接 `http://localhost:11434/v1`，`llama-cpp` 默认连接 `http://localhost:8080/v1`。选 `openai-compatible` 时设置 `visionBaseUrl`、`visionModel` 和服务要求的 `visionApiKey`。辅助识图会将所选原图交给配置的服务。 |
+| 笔记格式 | 默认使用 `templates/summary.md`。将 `summaryTemplate` 指向可信的 Markdown 文件，可选内置 `brief.md`、`timeline.md`、`content.md` 或自定义模板。模板原文会进入系统提示，文件不可读时使用默认模板。 |
 
-无字幕视频默认走必剪（零配置、匿名、国内直连）。想离线、或必剪不可用时，可切换到本地引擎。**插件不打包模型，只提供接口，模型与二进制需自行下载**（本地离线推理的物理前提，但不涉及任何 API key / 额度 / 付费）。
+## 从源码验证
 
-#### 推荐：sherpa-onnx（中文，SenseVoice）
-
-B 站以中文内容为主，SenseVoice 的中文识别率明显高于 Whisper，且速度更快、模型更小；模型官方托管在 ModelScope（国内直连、下载快）。
-
-| 档位 | 推荐模型 | 体积（约） | 适用 |
-|------|----------|-----------|------|
-| 低 | SenseVoiceSmall（int8） | ~230 MB | 低配电脑 |
-| 中 | SenseVoiceSmall（fp32） | ~900 MB | 主流电脑（推荐） |
-| 高 | Paraformer-large | ~2.5 GB | 高配电脑 / 极致精度 |
-
-步骤：
-
-1. 从 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 下载对应系统的 `sherpa-onnx-offline` 可执行文件；
-2. 下载模型（`model.onnx` + `tokens.txt`），SenseVoice 模型可在 [ModelScope](https://modelscope.cn) 或 sherpa-onnx 的模型列表获取；
-3. 配置里设 `asrProvider: 'sherpa-onnx'`，并填 `sherpaBin` / `sherpaModel` / `sherpaTokens`（`sherpaModelType` 默认 `sense-voice`）。
-
-#### 备选：whisper.cpp（通用 / 英文）
-
-| 档位 | whisperModel | 模型文件 | 体积 | 适用 |
-|------|--------------|----------|------|------|
-| 低 | `small` | `ggml-small.bin` | ~466 MB | 低配电脑 / 快速出稿 |
-| 中 | `medium` | `ggml-medium.bin` | ~1.5 GB | 主流电脑 |
-| 高 | `large-v3` | `ggml-large-v3.bin` | ~3 GB | 高配电脑 |
-
-1. 从 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 下载 `whisper-cli` 可执行文件；
-2. 下载对应档位的 `ggml-*.bin` 模型，放到 `models/` 目录；
-3. 配置里设 `asrProvider: 'whisper-local'` 并填 `whisperBin` / `whisperModel`。
-
-> 提示：`asrProvider: 'auto'` 会按「必剪 → sherpa-onnx → whisper-local」依次降级；中文内容建议至少 `medium`（whisper）或直接选 SenseVoice（sherpa）。插件按 `sherpaModelType` 用 `--sense-voice-model` / `--paraformer` / `--zipformer-ctc-model` 调用 `sherpa-onnx-offline`，先把音频切成 30 秒的 16kHz WAV 块（非流式模型一次处理整段长音频效果很差），再解析 stdout 里逐块输出的 JSON 结果；whisper-cli 以 `-oj -of` 调用并读取其输出的 JSON 文件。
-
-### 🔍 帧图视觉描述（可选）
-
-DeepSeek 主模型没有视觉能力时，可开启本功能：抓帧后把每帧交给**视觉模型**转成文字描述（随帧返回 `description` 字段），主模型据此判断报告里**哪些画面值得引用**——仅当内容需要视觉确认（图表/界面/演示细节）时才配图，纯口播画面不配图。默认关闭；视觉服务失败不影响主流程（帧路径照常返回）。
-
-**本地（推荐）**：安装 [Ollama](https://ollama.com) 后拉取模型即可，无 key、离线、不花钱：
-
-| 档位 | visionModel | Ollama 模型 | 内存需求（约） | 适用 |
-|------|-------------|-------------|---------------|------|
-| 低 | `low` | `qwen3-vl:2b` | ~2 GB | 超低配电脑 |
-| 中 | `medium`（默认） | `qwen3-vl:4b` | ~4 GB | 低配-主流电脑（推荐） |
-| 高 | `high` | `qwen3-vl:8b` | ~6-8 GB | 主流电脑，质量最佳 |
-
-想要更大模型直接填显式模型名（如 `qwen3-vl:32b`），插件原样透传——只是不再作为默认档位推荐。
-
-中档备选 **MiniCPM-V 4.0**（面壁，2026 年新作，官方称超越 GPT-4.1-mini、手机可跑，官方提供 GGUF/int4；其 Ollama tag 名称请以官方库为准）。`visionModel` 也接受显式模型名（Ollama tag 或云端模型 id）。
-
-**其他非千问模型（2026-08 已在 Ollama 官方库核实）**：`minicpm-v:8b`（面壁 MiniCPM-V 2.6，中文 OCR 强）、`moondream`（1.9B，英文为主）、`gemma3n`（谷歌，英文为主）。**Kimi-VL / InternVL / GLM-4V 暂不在 Ollama 官方库**——可通过 llama.cpp 的社区 GGUF 或云端 OpenAI 兼容接口（如 Moonshot/智谱 API）使用；MiniCPM-V 4.0 官方 GGUF 走 llama-cpp 路线即可。
-
-> 选型依据：本任务是「**理解画面内容 + 输出配图建议**」而非 OCR 转录，权重放在**中文场景理解与指令遵循**上，因此默认三档用同族 Qwen3-VL（2B/4B/8B，行为一致、提示词可共用）；追求极致端侧省资源可选 MiniCPM-V 4.0。
-
-**llama.cpp（本地备选）**：用 `llama-server` 启动视觉 GGUF（模型 + mmproj），它自带 OpenAI 兼容接口；`visionModel` 就是启动时 `--alias` 设置的名字——把别名设成档位关键词对应的名字，即可直接复用档位配置：
+在仓库或源码 ZIP 根目录安装开发依赖并运行测试。完整的媒体测试和离线评测需要支持 `blurdetect` 的 FFmpeg。
 
 ```sh
-llama-server -m qwen3-vl-8b-q4_k_m.gguf --mmproj mmproj-qwen3-vl-8b.gguf --port 8080 --alias qwen3-vl:8b
-# 插件配置：visionProvider: 'llama-cpp' + visionModel: 'medium'
+npm install
+npm test
+npm run benchmark -- --runs 3
 ```
 
-三档推荐以**千问 Qwen3-VL 为主**：低档 Qwen3-VL-2B、中档 Qwen3-VL-4B（默认）、高档 Qwen3-VL-8B。GGUF 已核实：官方 `Qwen/Qwen3-VL-4B/8B-Thinking-GGUF`（含 mmproj）、社区 `unsloth/Qwen3-VL-4B-Instruct-GGUF` 等；若所用 llama.cpp 版本暂不支持 Qwen3-VL 架构，可先改用 Qwen2.5-VL-7B-Instruct-GGUF（ModelScope 官方）。llama.cpp 还支持 MiniCPM-V（含 4.0）、InternVL、GLM-4V、LLaVA、gemma3n、moondream2 等架构。
-
-**云端**：任何 OpenAI 兼容接口，例如 `visionProvider: 'openai-compatible'` + `visionBaseUrl` + `visionModel` + `visionApiKey`。单帧描述任务不需要旗舰多模态，便宜档即可：GLM-4V-Flash（中文有免费额度）/ GPT-4o-mini / 硅基流动 Qwen-VL 系列。
-
-**分模型提示词**：所有内置提示词的任务都是**理解这一帧的内容**（画面里发生了什么、展示了什么），文字只转述要点、不做逐字转录。插件会按模型自动选提示词：MiniCPM-V 家族有专属提示词、moondream2 用英文提示词、低档小模型用更短的提示词；你也可以用 `visionPrompt`（全局）或 `visionPromptByModel`（按显式模型名或档位 low/medium）覆盖。
-
-**配图质量把关**：视觉描述末尾会要求模型输出「配图建议：适合/不适合」（适合=画面清晰、信息明确、能帮助读者理解；不适合=纯口播/模糊/无信息量）。帧数据带 `citation_hint` 字段，总结报告**只引用「适合」的帧**，每段至多 1-2 张。
-
-**2B 实测结论**（2026-08，llama.cpp b10428 + Qwen3-VL-2B-Instruct-Q4_K_M，16 线程 CPU，7 张已知内容测试图）：配图建议输出 100% 稳定；图表数值（120/240/180/300 万元）与海报数字（32%/500 万/三轮融资）与原文完全一致；纯口播画面正确判「不适合」；单张 4-9 秒。低档 2B 的短提示词已按实测调优（含防幻觉与判定标准）。
-
-> 提示：本地 CPU 描述数张帧需要几十秒到几分钟（GPU 更快）；`visionMaxFrames` 控制描述帧数上限。
-
----
-
-## 📁 项目结构
-
-```
-dsh-bilibili/
-├── lib/
-│   ├── index.js        # Cordis 插件入口：注册工具 + 系统提示指引 + 配置 schema
-│   ├── extractor.js    # 提取层：B站 API + 下载模块 + 场景检测 + ffmpeg 抓帧
-│   ├── keyframes.js    # 纯函数：自动选帧（纯画面信号）、时间格式化
-│   └── format.js       # 纯函数：提取结果 → 模型可见文本摘要
-├── templates/summary.md  # 内置默认输出模板（可替换）
-├── test/                 # 单元测试（node --test）
-├── cordis.patch.yml      # bundle 补丁层（被插件系统识别）
-└── package.json          # dsh.bundle.patch 声明 + peer 依赖
-```
-
----
-
-## 🔌 插件标准
-
-本插件遵循 DeepSeek Harness 插件标准：npm 包声明 `dsh.bundle.patch` → `dsh plugin add` 安装后自动 reconcile 进 `dsh.profile.bundles` → 重启 profile 后由 Cordis loader 挂载。标准详见 [deepseek-harness 仓库](https://github.com/deepseek-ai/deepseek-harness)。
-
----
-
-## 🛠️ 本地开发（link 模式）
-
-`dsh plugin add` 对本地目录用 `link:` 安装（改代码即生效）。由于 ESM 按真实路径解析依赖，插件目录需要一条指向 profile node_modules 的 junction：
-
-```powershell
-New-Item -ItemType Junction -Path ".\node_modules\@deepseek-ai" `
-  -Target "$env:USERPROFILE\.dsh\profiles\node_modules\@deepseek-ai"
-```
-
-改动后重启 web profile 即生效。
-
----
-
-## ⚠️ 限制
-
-- 多分 P 视频当前只取第一 P；
-- 无字幕轨的视频默认用必剪 ASR 转写文稿，可切本地 sherpa-onnx / whisper.cpp；转写结果可能有识别错误，返回中会如实标注；
-- 必剪 ASR 是匿名接口，高频连续调用可能被限流（返回错误）；需要高频/稳定转写时建议 `asrProvider: 'auto'`（自动降级）或直接切本地 sherpa-onnx；
-- 帧图落盘不自动清理（便于模型随时 read_image），代价是磁盘占用；
-- Node fetch 不读系统代理环境变量，需要代理的网络环境待适配；
-- 场景检测对 >20 分钟视频自动切抽样式（全片解码耗时）。
-
----
-
-## 📄 License
-
-[MIT](LICENSE)
+评测方法、样本局限和版本对比见源码中的 `bench/README.md`。插件安装包中不包含评测和测试文件。

@@ -1,7 +1,7 @@
 {
   "name": "dsh-bilibili",
-  "version": "0.8.0",
-  "description": "DeepSeek Harness tool plugin: analyze Bilibili videos — transcript first, subtitle-driven keyframes, model summaries",
+  "version": "0.9.0",
+  "description": "Transcript-first Bilibili analysis for DeepSeek Harness with searchable transcripts and on-demand frame verification",
   "type": "module",
   "main": "lib/index.js",
   "files": [
@@ -10,6 +10,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
+    "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "license": "MIT",
@@ -53,6 +54,7 @@
   },
   "author": "CZX2244",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "benchmark": "node bench/run.mjs"
   }
 }

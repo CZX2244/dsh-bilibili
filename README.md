@@ -1,273 +1,129 @@
 # dsh-bilibili
 
-[**中文**](README.zh.md) | **English**
+**English** · [中文](README.zh.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+Send a Bilibili link to a DeepSeek Harness (DSH) agent to ask about a specific moment or get timestamped notes on the selected video part.
 
-A DeepSeek Harness tool plugin that gives agents a `bilibili_extract` tool. Send a Bilibili link and the agent extracts the video's text information (transcript / comments / danmaku), captures keyframes on demand, and produces a summary.
+**Transcript first.** The agent reads subtitles or speech recognition results, identifies missing details in demonstrations, charts and comparisons, and requests frames where they matter. A spoken explanation may need no images. A separate vision model is optional. Danmaku requests are off by default.
 
-> This plugin bundles no third-party binaries or models; the open-source projects and services it invokes are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## Install or upgrade
 
----
+Use a Node.js version supported by your DSH installation and have pnpm available. The declared DSH range is `>=0.1.0-rc.6 <0.3.0-0`. Frame capture and local transcription require FFmpeg on `PATH`. Models and external executables are installed separately. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## ✨ Features
-
-- **Full text extraction**: metadata, complete timestamped transcript (long transcripts are truncated with a full-text time index), hot comments (with replies), danmaku (top repeated messages + **density-peak timeline samples** — opening spam no longer dominates); **videos without a subtitle track are auto-transcribed** — Bijian ASR by default (the same anonymous capability behind Bilibili's "live AI subtitles", 24h cache), or switch to local engines — **sherpa-onnx (Chinese, SenseVoice)** or **whisper.cpp** — fully offline; one failing source never breaks the rest (each degrades to empty with a note);
-- **Optional frame vision descriptions**: vision-less main models can still "see" frames — send each frame to a local **Ollama / llama.cpp** backend (Qwen3-VL 2B/4B/8B tiers) or any OpenAI-compatible vision API for a text description; the report cites images only when needed;
-- **Automatic frame selection (picture-driven only)**: scene-change detection (sampled pass beyond 20 minutes), spread across the whole video, with largest-gap backfill, 5s dedupe; **no keyword guessing** — deciding "which transcript moments are incomplete and need visuals" is semantic analysis, left to the main agent's two-pass prompts;
-- **Sharp-frame preference**: within ±1.5s of each target time, FFmpeg `blurdetect` scores every frame and the **sharpest one wins** — motion-blurred animation entrances and fade frames are skipped;
-- **Two-pass workflow**: the agent reads the transcript first (instant, zero download), then requests frames with explicit `timestamps` — each frame is captioned with its nearby subtitle; the agent reports needed moments in a fixed `[建议抓帧] mm:ss` format; 24h video cache reuse across passes;
-- **Replaceable output template**: a concise shareable summary template is bundled; `summaryTemplate` can point to any custom template file;
-- **Download-first capture**: the video is downloaded locally before frame extraction (≤30 min / ≤800MB), with automatic fallback to remote per-frame extraction;
-- **Robust**: exponential backoff on Bilibili 412 rate limits; login-required subtitles are detected with a SESSDATA hint; ffmpeg runs pipe-free, so it works in any environment.
-
----
-
-## 🚀 Installation
-
-Prerequisites: Node 18+, `ffmpeg` on PATH, `pnpm`.
-
-**Compatibility**: DeepSeek Harness `>=0.1.0-rc.6 <0.3.0` (declared as `engines.dsh`). DSH checks this range at install time and at profile startup; a plugin whose range does not cover the running DSH is refused or silently skipped, so v0.7.x and earlier no longer load on DSH 0.2.x — upgrade to v0.8.0+.
+To install the default branch from GitHub, run the following command.
 
 ```sh
-# Option 1: install from GitHub (recommended)
-dsh plugin --profile web add git+https://github.com/CZX2244/dsh-bilibili
-
-# Option 2: local directory (development; link mode applies changes instantly)
-dsh plugin --profile web add ./dsh-bilibili
-
-# Restart the web profile (dsh web); bilibili_extract becomes available in new sessions
-```
-
-**Upgrading**: with HMR (on in the shipped profiles) DSH refuses to install over an installed package (`already-installed`). Remove it first, then add again:
-
-```sh
-dsh plugin --profile web remove dsh-bilibili
 dsh plugin --profile web add git+https://github.com/CZX2244/dsh-bilibili
 ```
 
-After installation the tool joins the agent's toolchain: when the user sends a Bilibili link (`bilibili.com/video/BV...`, a `b23.tv` short link, or a bare BV id), the model can call it for analysis. The plugin also registers `bilibili_login` (QR-code login) and `bilibili_doctor` (environment check, below).
+For a particular version, extract its source archive and run the following command from the parent directory. Adjust the folder name as needed and keep the source directory in place.
 
-The login QR code is rendered **locally** (as a text QR in chat plus a local PNG): the login URL carries the session key, so it is never sent to a third-party QR image service. Stored credentials (`.sessdata.json`) are owner-only (0600).
-
----
-
-## 🩺 Environment check (first-run probe)
-
-Before the first extraction the plugin runs a **three-layer environment probe** automatically; the report is cached for about an hour (invalidated when relevant config changes). It reports only what is missing, so nothing gets installed twice and no bandwidth is wasted:
-
-| Layer | Checks | Behavior on failure |
-|---|---|---|
-| Local dependencies | ffmpeg / whisper-cli / sherpa-onnx binaries, model and tokens files, vision endpoint, output dir writability | **ffmpeg missing → video download and frame capture are skipped** (no more 800 MB download before a raw spawn error); a not-ready local ASR engine is skipped **before** downloading the audio stream |
-| Config | `asrProvider` validity, sherpa/whisper required fields, visionBaseUrl resolution | Invalid/missing items are marked `error`/`warn` with fix hints |
-| Cloud | Bilibili main API, Bijian ASR, login service reachability; SESSDATA validity (verified via nav `isLogin`, not just file existence) | Unreachable/expired items are marked `unreachable`/`warn`; an unreachable Bilibili main API is flagged as "plugin unusable" (local ASR engines get their audio stream from playurl too) |
-
-- The report is attached to every extraction result (an `Environment check` section); the agent relays the fix hints to the user, or a single line when everything passes;
-- `bilibili_doctor` re-checks on demand; `refresh=true` forces a fresh probe (use after installing/updating dependencies or changing config);
-- Probes only check existence/reachability: no real ASR tasks are submitted and no media is downloaded; a failing check degrades, never blocks extraction;
-- The report never contains raw credentials (SESSDATA validity only).
-
----
-
-## 🎨 Custom output templates
-
-The output format is a **replaceable part** of the plugin: the tool provides the data (transcript / frames / danmaku / comments), the template decides what it looks like.
-
-- **Bundled default**: `templates/summary.md` — a concise "time-saver" summary (one-sentence takeaway → timestamped key points → worth-watching segments → shareable closing lines);
-- **Bundled alternative**: `templates/timeline.md` — a generic time-axis format (title → hook → timestamped sections with inline points → image anchors → conclusion); add images only when they help, never force them;
-- **Switch templates**: set `summaryTemplate: 'C:/path/my-template.md'` in the config;
-- **Change the default**: edit `templates/summary.md` directly in the plugin directory;
-- Templates are inserted into the system prompt **literally** — `{{placeholders}}` in your template are safe (DSH's strict prompt-variable interpolation is turned off for this section);
-- An invalid custom path falls back to the bundled template, so the tool never breaks because of a template.
-
-For richer output formats (study notes, review tables, timelines, Q&A cards, etc.), install the companion skill `bilibili-video-analyzer` (an A–K format catalog) and the agent picks by user intent.
-
----
-
-## 🧠 Recommended workflow (two-pass; prompt-driven is the primary path)
-
-**Frame selection is not keyword guessing** — the main agent uses the analysis prompts injected into the system prompt to read the transcript and decide **which moments are incomplete without the picture**. The built-in "content-completeness check" teaches the agent five gap types — **dangling reference / conclusion without data / unspoken operations / silent demos / visual comparisons** — and asks it to report them explicitly:
-
-```
-① bilibili_extract(url, extract_frames: false)      # text only: instant, zero download
-② the agent scans the transcript for information gaps and picks the moments that need visuals
-③ the agent lists them as [建议抓帧] mm:ss reason, then calls again with timestamps —
-   the plugin aligns each moment to the most changed frame within ±4s (FFmpeg scene detection),
-   then picks the sharpest frame within ±1.5s (blurdetect): semantic targeting → picture refinement → sharpness gate
-④ the agent decides which images to cite in the report using description/citation_hint (or read_image)
+```sh
+dsh plugin --profile web add ./dsh-bilibili-0.9.0
 ```
 
-> Fallback: only a **single call** (no `timestamps`) uses automatic selection — purely picture-driven: scene changes (sampled pass beyond 20 min), picked one per equal time bucket so a cut-heavy intro cannot take every slot, then the largest remaining gaps are backfilled. That's insurance for "the model skipped the two-pass flow", with no keyword guessing.
+If an upgrade reports `already-installed`, review the login migration notes below first. Removing an older plugin can delete its login file. Once you can sign in again, run `dsh plugin --profile web remove dsh-bilibili` and reinstall using one method above. Restart the `web` profile and start a new session.
 
-> Precision note: captured frame times may differ from the requested time by up to about ±0.5s (fast seek depends on keyframe spacing), and more after scene alignment and sharp-frame refinement — the exact requested moment is shown per frame as `原始请求` in the report.
+## Try it in chat
 
----
+Use a video URL, `b23.tv` short link or BV ID. Add `?p=2` to select part two. Transcripts, duration, danmaku and frames refer to that part. Comments belong to the entire submission.
 
-## 🔧 Configuration
+- **Full notes** — “Summarize this video by chapter. Check important steps against the screen and flag any missing sections.”
+- **Question** — “In the chart at 35 minutes, which column shows measured values? Link to that moment.”
+- **Follow-up** — “Check the screenshot around 03:20 again. What was the button label?”
+- **Audience** — “Summarize the questions people asked in the danmaku.”
 
-Defaults live in `cordis.patch.yml`; override any field in `$DSH_HOME/profiles/web/cordis.patch.yml` (later layers win per row):
+For missing subtitles, capture failures or connectivity problems, ask the agent to run `bilibili_doctor(refresh=true)`. It checks configuration, dependencies and service reachability. Routine results are cached for about an hour. A successful check cannot guarantee access to every video.
+
+## Login and local data
+
+All updated profiles under one DSH home share a Bilibili login. Anonymous use is possible. Some videos or subtitles require an account.
+
+| `bilibili_login` action | Behavior |
+| --- | --- |
+| `start`, `poll` | Generate a local QR code. Scan and confirm in the Bilibili app, then poll to finish signing in. |
+| `status`, `logout` | Inspect the shared login or return these profiles to anonymous access on subsequent calls. |
+| `migrate` | In the main DSH session, select an available legacy `.sessdata.json` or the current profile's old `sessdata` setting. Sharing requires confirmation. Sign in again if the source is gone or confirmation is unavailable. |
+
+Credentials are stored in plaintext at `<DSH_HOME>/dsh-bilibili/login-state.json`. Restrict access to this directory. Keep cookies, login QR codes and API keys out of chats, screenshots, issue reports and repositories.
+
+## Reading long transcripts and requesting frames
+
+The DSH agent chooses what to read. The plugin provides a page, its character range and a continuation cursor. For detailed notes, the agent must follow each cursor and report any gaps if a call fails.
+
+| Goal | Example arguments to `bilibili_extract` |
+| --- | --- |
+| Full notes | `url: "...?p=2", full_notes: true, extract_frames: false` |
+| Continue reading | Keep the same URL and filter with the returned `transcript_cursor`. Retain `full_notes: true` for full notes. |
+| Look up minute 35 | `transcript_at: 2100` returns cues within 30 seconds on either side |
+| Find a keyword | `transcript_query: "price"` includes all matches and two neighboring cues on each side |
+| Get a quick overview | `transcript_overview: true` samples up to 36 cues across the selected part |
+| Inspect frames | `timestamps: [125, 2100]` uses seconds and requires frame capture to be enabled |
+| User explicitly asks about danmaku or audience reactions | `include_danmaku: true, extract_frames: false` samples danmaku for the selected part on this call only |
+
+Ordinary notes skip the danmaku endpoint and still fetch comments. To request danmaku, omit transcript filters, the cursor and frame timestamps. Direct JS callers pass `includeDanmaku: true` to `extractAll`. The result flag `danmaku.requested` distinguishes a skipped request from an empty sample. Treat danmaku as viewer reactions only. Never use it to fill transcript gaps or verify facts.
+
+Choose one of time, keyword or overview. Filtered reads and continuations skip comments, danmaku and automatic frame capture. Literal search can miss synonyms or transcription errors. Broaden the query or start an unfiltered read when evidence conflicts or appears incomplete.
+
+Pages contain up to 24,000 UTF-16 code units, preferably split at timestamp boundaries. A null `transcript_page.next_cursor` marks the end of the selected results. Start again if the part, login or transcript changes. Direct JS calls to `extractAll` keep the original `transcript` by default and accept an optional `transcriptRequest: { at, query, overview, cursor }`.
+
+Gaps in subtitle coverage do not prove silence. Request frames when a procedure, chart or comparison needs visual evidence. Local capture can align to a scene change within four seconds before checking sharpness. Targeted results retain the original `requested_time` and the adjusted FFmpeg seek time `time`. Actual decoded frame times can differ. At shared subtitle boundaries, captions favor the newly active cue. Include visual details only when verified.
+
+### Full notes and frame evidence
+
+Use `full_notes: true` for whole-video notes. The plugin tracks contiguous transcript pages returned in the current DSH turn. When the model is about to finish normally with pages outstanding, the plugin can send one reminder. It skips partial queries, overviews, frame-only requests, cancellations, failed continuations and nested calls with uncertain delivery. The reminder cannot retract a draft or guarantee that the model understands the whole transcript. Report gaps if reading stops early.
+
+Pair `timestamps: [200, 360]` with `frame_goals: ["check button label", "verify voltage"]`. Pass the original `url` including the part to `bilibili_evidence`. Video and CID resolution still need network access.
+
+| Action | Behavior |
+| --- | --- |
+| `lookup` | Find up to 20 records by `frame_ids` or within five seconds of `at`. |
+| `describe` | Ask the current profile's configured vision service to describe only the selected original images. |
+| `recheck` | Submit all disputed original `frame_ids` together. One batch per turn samples nearby moments without the usual five-second merge or scene alignment. A follow-up frame cannot trigger another batch. |
+| `confirm` | Record one shared observation for the specified `frame_ids` with `status` (`verified` or `unverified`), `source` (`direct`, `assisted`, `both` or `unavailable`) and a short `fact`. |
+
+Profiles using the same DSH home and login revision share plaintext records in `<DSH_HOME>/dsh-bilibili/evidence/`. Keep private context and credentials out of goals and facts. Entries expire 24 hours after creation, even if read or updated. Later access prunes expired files. Logout or account changes prevent reuse. Images have separate storage, so a historical observation may outlive its screenshot. Successful captures start as `pending` until the agent reports a verdict. If sources still disagree, include their timestamps and the reason for uncertainty.
+
+### Transcript cache
+
+The plugin saves native subtitles with chapters separately from ASR results as local JSON files under `<framesDir>/<BV>/<CID>/cache/<login scope>/`. The default root is `dsh-bilibili` in the system temporary directory. Choose a directory with appropriate access controls. Parts, login revisions and anonymous sessions have distinct cache locations. ASR keys also cover engine settings.
+
+Cache entries expire 24 hours after writing. Reads do not extend that period. Accessing the same part cleans up expired transcripts. Logout prevents reuse of the old account's entries, though the files may remain until cleanup. Corrupt entries are fetched again. Failed writes do not discard a successful extraction. Video and part resolution still require a network connection.
+
+During ordinary extraction with frame capture enabled and no timestamps, the plugin selects frames by scene changes and time intervals. Targeted requests are sorted by time. The plugin drops requests within five seconds of the last retained moment before applying the frame limit.
+
+Scene alignment and sharpness selection can move the capture time. The output includes the original request when the shift reaches 0.5 seconds.
+
+## Configuration
+
+See [cordis.patch.yml](cordis.patch.yml) for all defaults. Override the plugin by ID in `<DSH_HOME>/profiles/web/cordis.patch.yml`. This example disables transcription and limits capture to four frames.
 
 ```yaml
 - override:
     - id: bilibili
       config:
-        sessdata: ''                 # optional Bilibili SESSDATA (logged-in subtitles / more comments)
-        commentLimit: 20             # max comments to fetch
-        maxFrames: 6                 # max keyframes
-        extractFrames: true          # false = text-only mode
-        downloadVideo: true          # download video locally before capture (recommended)
-        keepVideo: false             # true = keep downloaded video files
-        maxVideoMinutes: 30          # videos longer than this are captured remotely per frame
-        maxDownloadMb: 800           # download size cap (MB)
-        quality: 32                  # 16=360p 32=480p 64=720p 80=1080p
-        detectScenes: true           # scene-change detection (sampled pass beyond 20 min)
-        sceneThreshold: 0.4          # scene threshold 0-1, higher = stricter
-        sharpFrames: true            # sharp-frame preference: blurdetect picks the sharpest frame within ±1.5s
-        asrProvider: 'bcut'          # ASR engine: bcut (default) | sherpa-onnx (Chinese) | whisper-local | auto | none
-        sherpaBin: ''                # sherpa-onnx-offline binary path
-        sherpaModel: ''              # sherpa model onnx path (SenseVoice/Paraformer)
-        sherpaModelType: 'sense-voice'  # sense-voice | paraformer | zipformer2-ctc
-        sherpaTokens: ''             # sherpa tokens.txt path
-        sherpaThreads: 0             # sherpa CPU threads (0 = auto)
-        whisperBin: 'whisper-cli'    # whisper.cpp binary (PATH or absolute path)
-        whisperModel: 'medium'       # small / medium / large-v3, or a ggml-*.bin path
-        whisperModelDir: ''          # model dir; empty = <whisperBin dir>/models
-        whisperLanguage: 'zh'        # transcription language
-        whisperThreads: 0            # whisper CPU threads (0 = auto)
-        visionProvider: 'none'       # frame vision: none (default) | ollama | llama-cpp | openai-compatible
-        visionBaseUrl: ''            # vision endpoint; empty + ollama = http://localhost:11434/v1
-        visionModel: 'medium'        # low(2B) / medium(4B) / high(8B), or an explicit model name
-        visionApiKey: ''             # cloud vision API key (empty for local)
-        visionPrompt: ''             # vision prompt (empty = built-in per-model default)
-        visionPromptByModel: {}      # per-model prompt overrides (explicit model name / low / medium)
-        visionMaxFrames: 6           # max frames to describe (aligned with maxFrames)
-        framesDir: ''                # frame output dir; empty = system temp/dsh-bilibili/<bvid>
-        summaryTemplate: ''          # template path; empty = bundled templates/summary.md
-        timeoutMs: 300000            # overall tool timeout (ms)
+        asrProvider: 'none'
+        maxFrames: 4
 ```
 
-### Local ASR transcription (optional; sherpa-onnx recommended for Chinese)
+| Area | Settings |
+| --- | --- |
+| Extraction | Defaults are `commentLimit: 20`, `maxFrames: 6` and `timeoutMs: 300000`. Use `extractFrames` for ordinary frame capture and `framesDir` to choose the output root. |
+| Video | `downloadVideo` is on by default with `maxVideoMinutes: 30`, `maxDownloadMb: 800` and `quality: 32`. Failed or oversized downloads fall back to remote capture. With `keepVideo` off, targeted capture can still reuse a local video for 24 hours. |
+| Selection | `detectScenes` enables scene detection with a default `sceneThreshold` of 0.4. `sharpFrames` uses FFmpeg's `blurdetect` to look up to 1.5 seconds forward from a detected cut, or 1.5 seconds either side of other targets. Ties favor the closest frame. |
+| Missing subtitles | The default `asrProvider` is `bcut`, which submits the audio URL to Bilibili's online transcription service. `none` disables transcription. `auto` tries Bcut, sherpa-onnx and whisper.cpp in order. Local transcription still needs network access to retrieve audio. |
+| Local transcription | For `sherpa-onnx`, configure `sherpaBin`, `sherpaModel`, `sherpaTokens` and the matching `sherpaModelType`. For `whisper-local`, set `whisperBin` and `whisperModel`. Use a model file path or a tier name with `whisperModelDir`. |
+| Vision assistance | `visionProvider` defaults to `none`. `ollama` defaults to `http://localhost:11434/v1` and `llama-cpp` to `http://localhost:8080/v1`. For `openai-compatible`, set `visionBaseUrl`, `visionModel` and any required `visionApiKey`. Assistance sends the selected images to the configured service. |
+| Notes | The default is `templates/summary.md`. Point `summaryTemplate` at a trusted Markdown file, including the bundled `brief.md`, `timeline.md` or `content.md`. The system prompt includes the file verbatim. Unreadable files fall back to the default. |
 
-No-subtitle videos default to Bijian (zero config, anonymous, China-friendly). To go fully offline or when Bijian fails, switch to a local engine. **The plugin ships no models — only the interface; models and binaries are downloaded by the user** (no API keys, quotas, or fees involved).
+## Verify from source
 
-#### Recommended: sherpa-onnx (Chinese, SenseVoice)
-
-Bilibili is mostly Chinese content, and SenseVoice beats Whisper on Chinese accuracy while being faster and smaller; official models are hosted on ModelScope (fast in China).
-
-| Tier | Recommended model | Size (approx) | For |
-|------|-------------------|---------------|-----|
-| Low | SenseVoiceSmall (int8) | ~230 MB | low-end machines |
-| Mid | SenseVoiceSmall (fp32) | ~900 MB | mainstream (recommended) |
-| High | Paraformer-large | ~2.5 GB | high-end / maximum accuracy |
-
-Steps:
-
-1. Download the `sherpa-onnx-offline` binary for your OS from [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx);
-2. Download a model (`model.onnx` + `tokens.txt`) — SenseVoice models are on [ModelScope](https://modelscope.cn) or the sherpa-onnx model list;
-3. Set `asrProvider: 'sherpa-onnx'` and fill `sherpaBin` / `sherpaModel` / `sherpaTokens` (`sherpaModelType` defaults to `sense-voice`).
-
-#### Alternative: whisper.cpp (general / English)
-
-| Tier | whisperModel | Model file | Size | For |
-|------|--------------|------------|------|-----|
-| Low | `small` | `ggml-small.bin` | ~466 MB | low-end / fast drafts |
-| Mid | `medium` | `ggml-medium.bin` | ~1.5 GB | mainstream |
-| High | `large-v3` | `ggml-large-v3.bin` | ~3 GB | high-end |
-
-1. Download `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp);
-2. Download the matching `ggml-*.bin` model into a `models/` directory;
-3. Set `asrProvider: 'whisper-local'` and fill `whisperBin` / `whisperModel`.
-
-> Note: `asrProvider: 'auto'` falls back in order Bijian → sherpa-onnx → whisper-local. For Chinese, use at least `medium` (whisper) or pick SenseVoice (sherpa) directly. The plugin calls `sherpa-onnx-offline` with `--sense-voice-model` / `--paraformer` / `--zipformer-ctc-model` (by `sherpaModelType`), splits the audio into 30-second 16 kHz WAV chunks (non-streaming models do poorly on long audio in one piece), and parses the per-chunk JSON results from stdout; whisper-cli is called with `-oj -of` and its JSON output file is read.
-
-### 🔍 Frame vision descriptions (optional)
-
-When the main model has no vision, enable this feature: each captured frame is sent to a **vision model** and returned with a `description` field, so the main model can decide **which images to cite in the report** — cite only when visual confirmation matters (charts / UIs / demo details); pure talking-head frames are not cited. Off by default; a vision failure never breaks the main flow (frame paths are still returned).
-
-**Local (recommended)**: install [Ollama](https://ollama.com) and pull a model — no keys, offline, free:
-
-| Tier | visionModel | Ollama model | RAM (approx) | For |
-|------|-------------|--------------|--------------|-----|
-| Low | `low` | `qwen3-vl:2b` | ~2 GB | ultra low-end |
-| Mid | `medium` (default) | `qwen3-vl:4b` | ~4 GB | low-end to mainstream (recommended) |
-| High | `high` | `qwen3-vl:8b` | ~6-8 GB | mainstream, best quality |
-
-Larger models can be passed as explicit names (e.g. `qwen3-vl:32b`) — they are just no longer a default tier.
-
-Mid-tier alternative **MiniCPM-V 4.0** (OpenBMB, 2026; officially claims to surpass GPT-4.1-mini, runs on phones; official GGUF/int4 releases — check the official library for its Ollama tag). `visionModel` also accepts explicit model names (Ollama tags or cloud model ids).
-
-**Other non-Qwen models (verified on the Ollama library, 2026-08)**: `minicpm-v:8b` (OpenBMB MiniCPM-V 2.6, strong Chinese OCR), `moondream` (1.9B, English-first), `gemma3n` (Google, English-first). **Kimi-VL / InternVL / GLM-4V are not in the official Ollama library** — use community GGUFs via llama.cpp or cloud OpenAI-compatible APIs (e.g. Moonshot / Zhipu). MiniCPM-V 4.0's official GGUF works on the llama-cpp route.
-
-> Selection rationale: this task is **understanding frame content + emitting a citation hint**, not OCR transcription — the weights are on Chinese scene understanding and instruction-following, so the default tiers use the Qwen3-VL family (consistent behavior, shared prompts); MiniCPM-V 4.0 for maximum edge efficiency.
-
-**llama.cpp (local alternative)**: run `llama-server` with a vision GGUF (model + mmproj); it exposes an OpenAI-compatible API, and `visionModel` is simply the `--alias` you set at launch — matching the alias to a tier keyword reuses the tier config directly:
+Run these commands from the repository or extracted source ZIP. Full media tests and the offline benchmark require FFmpeg with `blurdetect`.
 
 ```sh
-llama-server -m qwen3-vl-8b-q4_k_m.gguf --mmproj mmproj-qwen3-vl-8b.gguf --port 8080 --alias qwen3-vl:8b
-# plugin config: visionProvider: 'llama-cpp' + visionModel: 'medium'
+npm install
+npm test
+npm run benchmark -- --runs 3
 ```
 
-The three tiers are Qwen3-VL-first: low Qwen3-VL-2B, mid Qwen3-VL-4B (default), high Qwen3-VL-8B. Verified GGUFs: official `Qwen/Qwen3-VL-4B/8B-Thinking-GGUF` (with mmproj), community `unsloth/Qwen3-VL-4B-Instruct-GGUF`, etc. If your llama.cpp build doesn't support the Qwen3-VL architecture yet, fall back to Qwen2.5-VL-7B-Instruct-GGUF (official on ModelScope). llama.cpp also supports MiniCPM-V (incl. 4.0), InternVL, GLM-4V, LLaVA, gemma3n, moondream2, and more.
-
-**Cloud**: any OpenAI-compatible endpoint via `visionProvider: 'openai-compatible'` + `visionBaseUrl` + `visionModel` + `visionApiKey`. Single-frame description doesn't need flagship multimodal models — budget tiers suffice: GLM-4V-Flash (free quota for Chinese) / GPT-4o-mini / SiliconFlow Qwen-VL.
-
-**Per-model prompts**: every built-in prompt's task is **understanding the frame's content** (what's happening, what's shown) — visible text is paraphrased as key points only, never transcribed. The plugin picks prompts automatically per model (MiniCPM-V family gets a dedicated prompt, moondream2 gets English, small low-tier models get a shorter prompt); override with `visionPrompt` (global) or `visionPromptByModel` (per explicit model name or low/medium tier).
-
-**Citation quality gate**: every vision description must end with a single line 「配图建议：适合/不适合」 (suitable = clear, informative, helps readers understand; unsuitable = talking head, blurry, or uninformative). Frames carry a `citation_hint` field, and reports cite **only suitable frames**, at most 1-2 per section.
-
-**2B measured results** (2026-08, llama.cpp b10428 + Qwen3-VL-2B-Instruct-Q4_K_M, 16-thread CPU, 7 ground-truth test images): 100% citation-tail stability; chart values (120/240/180/300) and poster numbers (32% / 5M / three rounds) matched exactly; talking-head frames correctly marked unsuitable; 4-9s per frame. The low-tier short prompt was tuned from these live runs (anti-hallucination + citation criteria).
-
-> Note: describing several frames on a CPU takes tens of seconds to minutes (faster on GPU); `visionMaxFrames` caps the count.
-
----
-
-## 📁 Project structure
-
-```
-dsh-bilibili/
-├── lib/
-│   ├── index.js        # Cordis plugin entry: tool registration + system prompt + config schema
-│   ├── extractor.js    # extraction layer: Bilibili API + downloads + scene detection + ffmpeg capture
-│   ├── keyframes.js    # pure functions: automatic frame selection (picture-driven), time formatting
-│   └── format.js       # pure functions: extraction result → model-facing text digest
-├── templates/summary.md  # bundled default output template (replaceable)
-├── test/                 # unit tests (node --test)
-├── cordis.patch.yml      # bundle patch layer (recognized by the plugin system)
-└── package.json          # dsh.bundle.patch declaration + peer dependencies
-```
-
----
-
-## 🔌 Plugin standard
-
-This plugin follows the DeepSeek Harness plugin standard: the npm package declares `dsh.bundle.patch` → `dsh plugin add` reconciles it into `dsh.profile.bundles` → the Cordis loader mounts it after a profile restart. See the [deepseek-harness repo](https://github.com/deepseek-ai/deepseek-harness) for the standard.
-
----
-
-## 🛠️ Local development (link mode)
-
-`dsh plugin add` installs local directories via `link:` (changes take effect immediately). Because ESM resolves dependencies by real path, the plugin directory needs a junction pointing at the profile's node_modules:
-
-```powershell
-New-Item -ItemType Junction -Path ".\node_modules\@deepseek-ai" `
-  -Target "$env:USERPROFILE\.dsh\profiles\node_modules\@deepseek-ai"
-```
-
-Restart the web profile after changes.
-
----
-
-## ⚠️ Limitations
-
-- Multi-part videos: only part 1 is handled for now;
-- Videos without subtitles are transcribed via Bijian ASR by default (local sherpa-onnx / whisper.cpp available); transcripts may contain recognition errors and are labeled as such in the result;
-- Bijian ASR is an anonymous endpoint and may rate-limit rapid repeated calls (returns errors); for frequent/stable transcription prefer `asrProvider: 'auto'` or a local sherpa-onnx setup;
-- Frame images are not auto-cleaned (so the model can read_image anytime) — that costs disk space;
-- Node's fetch doesn't read system proxy env vars; proxied networks are pending support;
-- Scene detection switches to a sampled pass beyond 20 minutes (full decode cost).
-
----
-
-## 📄 License
-
-[MIT](LICENSE)
+See `bench/README.md` in the source for methodology, limitations and version comparisons. The plugin package excludes tests and benchmarks.
