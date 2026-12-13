@@ -16,14 +16,20 @@ import { canReadImage } from "../lib/evidence.js";
 const bv = "BV1abcdefghJ";
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"], { windowsHide: true, stdio: "ignore" }).status === 0;
 const mediaTest = { skip: !hasFfmpeg && "FFmpeg unavailable" };
-const temp = async t => {
+const temp = async (t, contexts = []) => {
   const home = await mkdtemp(join(tmpdir(), "bili-analysis-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(async () => {
+    // Disposing each profile waits for its background environment check.
+    // Separate after hooks can otherwise remove the home while the cache is written.
+    await Promise.all(contexts.map(ctx => ctx.fiber.dispose()));
+    await rm(home, { recursive: true, force: true });
+  });
   return home;
 };
 
 async function harness(t) {
-  const home = await temp(t);
+  const contexts = [];
+  const home = await temp(t, contexts);
   const store = createLoginStore(resolveDataDirectory(home));
   const stats = { sends: [], downloads: 0, xml: [], content: "初次价格3999" + "内容".repeat(13000) + "最终更正3299" };
   const ok = data => Response.json({ code: 0, data });
@@ -60,7 +66,7 @@ async function harness(t) {
   }
   async function profile(name = "web", direct = false, config = {}) {
     const ctx = new Context();
-    t.after(() => ctx.fiber.dispose());
+    contexts.push(ctx);
     ctx.provide("profileContext", { name, home });
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(Tools, {});
