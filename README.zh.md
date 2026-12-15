@@ -8,7 +8,7 @@
 
 ## 安装和升级
 
-使用符合 DSH 要求的 Node.js 和 pnpm。插件声明的 DSH 版本范围为 `>=0.1.0-rc.6 <0.3.0-0`。抓帧和本地转写需要在 `PATH` 中提供 FFmpeg。插件不附带模型或可执行程序，详情见[第三方声明](THIRD_PARTY_NOTICES.md)。
+使用符合 DSH 要求的 Node.js 和 pnpm。插件声明的 DSH 版本范围为 `^0.3.0-rc.2`（0.3.0-rc.2 及后续 0.3.x）。本版本不再支持 DSH 0.1 和 0.2。抓帧和本地转写需要在 `PATH` 中提供 FFmpeg。插件不附带模型或可执行程序，详情见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
 从 GitHub 安装默认分支的版本。
 

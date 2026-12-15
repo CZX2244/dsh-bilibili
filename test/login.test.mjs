@@ -49,10 +49,12 @@ async function setup(t, subtitles = false) {
     const ctx = new Context();
     contexts.push(ctx);
     ctx.provide("profileContext", { home, name });
+    ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => undefined }) });
     const agent = { id: name };
     if (ask) ctx.provide("userQuestions", { ask });
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(Tools, {});
+    await ctx.plugin(await import("@deepseek-ai/dsh-tool-registry-native"), {});
     await ctx.plugin(bilibili, { framesDir: home, asrProvider: "none", extractFrames: false, ...config });
     return (name, args, suppliedAgent = agent) => ctx.tools.get("bilibili_" + name).execute(args, {
       agent: suppliedAgent, signal: new AbortController().signal,

@@ -8,7 +8,7 @@ Send a Bilibili link to a DeepSeek Harness (DSH) agent to ask about a specific m
 
 ## Install or upgrade
 
-Use a Node.js version supported by your DSH installation and have pnpm available. The declared DSH range is `>=0.1.0-rc.6 <0.3.0-0`. Frame capture and local transcription require FFmpeg on `PATH`. Models and external executables are installed separately. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Use a Node.js version supported by your DSH installation and have pnpm available. The declared DSH range is `^0.3.0-rc.2` (0.3.0-rc.2 and later 0.3.x). DSH 0.1 and 0.2 are no longer supported by this release. Frame capture and local transcription require FFmpeg on `PATH`. Models and external executables are installed separately. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 To install the default branch from GitHub, run the following command.
 

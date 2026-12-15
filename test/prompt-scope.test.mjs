@@ -8,6 +8,8 @@ import { Context } from "@deepseek-ai/cordis";
 import { createScope } from "@deepseek-ai/dsh-scope";
 import SystemPrompt, { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
 import Tools from "@deepseek-ai/dsh-tools";
+import { NativeToolRegistry } from "@deepseek-ai/dsh-tools/pipeline";
+import * as NativeRegistry from "@deepseek-ai/dsh-tool-registry-native";
 import * as bilibili from "../lib/index.js";
 
 test("Bilibili guidance follows each agent's current extract capability", async (t) => {
@@ -22,13 +24,11 @@ test("Bilibili guidance follows each agent's current extract capability", async 
     await ctx.fiber.dispose();
     await rm(dir, { recursive: true, force: true });
   });
+  ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => undefined }) });
   ctx.provide("profileContext", { home: dir });
   await ctx.plugin(SystemPrompt, {});
   await ctx.plugin(Tools, {});
-  if (typeof ctx.tools.setExecutor === "function") {
-    const NativeExecutor = await import("@deepseek-ai/dsh-tool-executor-native");
-    await ctx.plugin(NativeExecutor, {});
-  }
+  await ctx.plugin(NativeRegistry, {});
   await ctx.plugin(bilibili, { summaryTemplate, framesDir: dir });
 
   const parent = { id: "main" };
@@ -43,7 +43,7 @@ test("Bilibili guidance follows each agent's current extract capability", async 
   });
 
   async function expectGuidance(agent, visible) {
-    const assembly = await ctx.systemPrompt.assemble({ scope: agent, agent });
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent });
     assert.equal(assembly.tools.some(tool => tool.name === "bilibili_extract"), visible, agent.id + " tool visibility");
     const prompt = renderPrompt(assembly);
     assert.equal(prompt.includes("Use the bilibili_extract tool"), visible, agent.id + " guidance");
@@ -66,8 +66,8 @@ test("Bilibili guidance follows each agent's current extract capability", async 
 
   const resetExtractOnly = childScope.ctx.tools.restrict({ allow: ["bilibili_extract"] });
   await expectGuidance(child, true);
-  const extractOnlyPrompt = renderPrompt(await ctx.systemPrompt.assemble({ scope: child, agent: child }));
-  assert.doesNotMatch(extractOnlyPrompt, /bilibili_login|bilibili_doctor/);
+  const extractOnlyPrompt = renderPrompt(await ctx.systemPrompt.assemble({ scope: child }));
+  assert.doesNotMatch(extractOnlyPrompt, /bilibili_login|bilibili_doctor|bilibili_evidence/);
   resetExtractOnly();
   childScope.ctx.tools.restrict({ allow: [] });
 
@@ -89,17 +89,49 @@ test("四套内置模板与默认回退在实际 DSH 提示词中生效", async 
     const ctx = new Context();
     try {
       ctx.provide("profileContext", { home });
+      ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => undefined }) });
       await ctx.plugin(SystemPrompt, {});
       await ctx.plugin(Tools, {});
-      if (typeof ctx.tools.setExecutor === "function") {
-        await ctx.plugin(await import("@deepseek-ai/dsh-tool-executor-native"), {});
-      }
+      await ctx.plugin(NativeRegistry, {});
       await ctx.plugin(bilibili, { summaryTemplate: name ? file(name) : "", framesDir: home });
       const agent = { id: "template-test" };
-      const rendered = renderPrompt(await ctx.systemPrompt.assemble({ scope: agent, agent }));
+      const rendered = renderPrompt(await ctx.systemPrompt.assemble({ scope: agent }));
       assert.ok(rendered.includes(expected.trim()), "loaded template: " + name);
     } finally {
       await ctx.fiber.dispose();
     }
   }
+});
+
+test("PTC 根只暴露 run_code 时仍按工具注册渲染 B 站指引和模板", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-bilibili-ptc-"));
+  const template = "{{literal_ptc_template}}";
+  const summaryTemplate = join(dir, "summary.md");
+  await writeFile(summaryTemplate, template);
+  const ctx = new Context();
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(dir, { recursive: true, force: true });
+  });
+  ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => undefined }) });
+  ctx.provide("profileContext", { home: dir });
+  await ctx.plugin(SystemPrompt, {});
+  await ctx.plugin(Tools, {});
+  const runCode = {
+    name: "run_code", description: "test program entry", parameters: { type: "object", properties: {} },
+    output: { schema: {}, render: () => [] }, async execute() { return null; },
+  };
+  class ProgramOnlyRoot extends NativeToolRegistry {
+    get(name) { return name === "run_code" ? runCode : undefined; }
+    getAll() { return [runCode]; }
+  }
+  ctx.tools.setRoot(new ProgramOnlyRoot());
+  await ctx.plugin(bilibili, { summaryTemplate, framesDir: dir });
+  const assembly = await ctx.systemPrompt.assemble({ scope: { id: "ptc" } });
+  assert.deepEqual(assembly.tools.map(tool => tool.name), ["run_code"]);
+  const prompt = renderPrompt(assembly);
+  assert.match(prompt, /Use the bilibili_extract tool/);
+  assert.match(prompt, /transcript_cursor/);
+  assert.ok(prompt.includes(template));
 });

@@ -67,11 +67,11 @@ async function harness(t) {
   async function profile(name = "web", direct = false, config = {}) {
     const ctx = new Context();
     contexts.push(ctx);
+    ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => undefined }) });
     ctx.provide("profileContext", { name, home });
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(Tools, {});
-    const batch = typeof ctx.tools.setExecutor === "function";
-    if (batch) await ctx.plugin(await import("@deepseek-ai/dsh-tool-executor-native"), {});
+    await ctx.plugin(await import("@deepseek-ai/dsh-tool-registry-native"), {});
     if (direct) {
       ctx.provide("llm", { async resolveModelInfo() { return { inputModalities: ["image", "text"] }; } });
       ctx.provide("attachments", {});
@@ -87,18 +87,17 @@ async function harness(t) {
     let seq = 0;
     async function call(name, args, expectError = false) {
       const id = "test" + (++seq);
-      const result = batch
-        ? (await ctx.tools.execute({ agent, signal, calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(args) }] })).results[0].result
-        : await ctx.tools.execute({ name, agent, callId: id, arguments: args, signal });
+      const result = (await ctx.tools.execute({
+        agent, signal, calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(args) }],
+      })).results[0].result;
       assert.equal(result.isError, expectError, JSON.stringify(result.error));
       return result.value;
     }
     const event = (type, data = {}) => ctx.emit("session/event", agent.session, { type, data: { turn: 1, ...data } });
-    const stop = async (kind = "stop", legacy = false) => {
+    const stop = async (kind = "stop") => {
       const chunk = { type: "finish", reason: { kind } };
       event("step/start");
-      if (legacy) event("assistant/chunk", { chunk });
-      event("assistant/message", legacy ? {} : { stream: [{ type: "chunk", chunk }] });
+      event("assistant/message", { stream: [{ type: "chunk", chunk }] });
       await ctx.serial("agent/turn-stopping", { turn: 1, signal, agent });
     };
     event("turn/start");
@@ -154,7 +153,7 @@ test("DSH runtime: full notes deliver successive pages and only one steering mes
   assert.doesNotMatch(next.coverage, /未覆盖/);
 });
 
-test("DSH 0.1 finish events, new instructions, pending input, other sessions and cancellation", async t => {
+test("DSH 0.3 finish events, new instructions, pending input, other sessions and cancellation", async t => {
   const { profile } = await harness(t);
   const web = await profile();
   const cli = await profile("cli");
@@ -173,7 +172,7 @@ test("DSH 0.1 finish events, new instructions, pending input, other sessions and
   web.event("turn/end");
   web.event("turn/start");
   await web.extract({ full_notes: true });
-  await web.stop("stop", true);
+  await web.stop();
   assert.equal(web.messages.length, 1);
 });
 
@@ -228,15 +227,30 @@ test("24 小时从创建时间计，回填不续期，清理不影响用户文�
   assert.deepEqual(await readdir(join(store.directory, "evidence")), ["keep.json"]);
 });
 
-test("当前路由和当前步骤同时允许才能直接读图", async () => {
-  const toolSet = {};
-  const exec = { toolSet, agent: { session: { requestHeader: () => ({ config: { provider: "p", model: "m" } }) } } };
-  const ctx = { tools: { executable: (_, agent, set) => agent === exec.agent && set === toolSet },
-    get: () => ({ resolveModelInfo: async (p, m) => ({ inputModalities: p === "p" && m === "m" ? ["image"] : [] }) }) };
-  assert.ok(await canReadImage(ctx, exec));
-  assert.equal(await canReadImage(ctx, { ...exec, toolSet: {} }), false);
-  ctx.get = () => ({ resolveModelInfo: async () => ({ inputModalities: ["text"] }) });
-  assert.equal(await canReadImage(ctx, exec), false);
+test("直接读图遵循模型输入能力和原生/PTC 根的工具可见性", async () => {
+  const agent = { session: { requestHeader: () => ({ config: { provider: "p", model: "m" } }) } };
+  const setup = ({ direct = false, program = false, modalities = ["image"], attachments = true } = {}) => ({
+    tools: {
+      get(name, scope) {
+        assert.equal(scope, agent);
+        if (name === "read_image" && direct) return {};
+        if (name === "run_code" && program) return {};
+        return undefined;
+      },
+    },
+    get(name) {
+      if (name === "attachments") return attachments ? {} : undefined;
+      if (name === "llm") return { resolveModelInfo: async (p, m) => ({ inputModalities: p === "p" && m === "m" ? modalities : [] }) };
+      return undefined;
+    },
+  });
+  const exec = { agent, signal: new AbortController().signal };
+  assert.equal(await canReadImage(setup({ direct: true }), exec), true);
+  assert.equal(await canReadImage(setup(), exec), false);
+  assert.equal(await canReadImage(setup({ program: true }), exec), true, "PTC only exposes run_code at the root");
+  assert.equal(await canReadImage(setup({ direct: true, modalities: ["text"] }), exec), false);
+  assert.equal(await canReadImage(setup({ direct: true, attachments: false }), exec), false);
+  assert.equal(await canReadImage({ tools: { get() { throw new Error("no root"); } }, get: () => ({}) }, exec), false);
 });
 
 test("直读后仅对存疑帧请求辅助，跨 profile 回查及换号隔离", mediaTest, async t => {

@@ -452,10 +452,10 @@ test("parseSherpaResults：BPE 词首符号转空格、特殊标签去掉", () =
   assert.deepEqual(parseSherpaResults(stdout).map((s) => s.text), ["hello world"]);
 });
 
-test("DSH 兼容：engines.dsh 覆盖 0.2.x", () => {
+test("DSH 兼容：engines.dsh 和工具 peer 依赖覆盖 0.3.x", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(typeof pkg.engines?.dsh, "string");
-  assert.ok(pkg.engines.dsh.includes("<0.3.0-0"));
+  assert.equal(pkg.engines?.dsh, "^0.3.0-rc.2");
+  assert.equal(pkg.peerDependencies?.["@deepseek-ai/dsh-tools"], "^0.3.0-rc.2");
 });
 
 test("parseViewPoints：解析并排序原生章节，过滤无效条目", () => {
