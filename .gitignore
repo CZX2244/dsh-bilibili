@@ -1,5 +1,12 @@
-# 本地开发依赖 junction（指向 profile node_modules）
+# Local dependencies and build output
 node_modules/
+coverage/
+*.tgz
+*.bundle
+/outputs/
+/work/
+/results.json
+/bench/results*.json
 
 # 测试产物
 .bili-test-frames/
@@ -9,6 +16,10 @@ node_modules/
 
 # 环境与编辑器
 .env
+.env.*
+!.env.example
+.codex/
+.agents/
 .DS_Store
 Thumbs.db
 
@@ -16,9 +27,23 @@ Thumbs.db
 .sessdata.json
 .qr-login.png
 .qr-login-debug.json
+login-state.json
+login-state.json.*.tmp
+login-qr-*.png
+login-qr-debug.json
+login-qr-debug.json.*.tmp
+/evidence/
+/dsh-bilibili/evidence/
 
 # 环境体检缓存（运行时产物，不入库）
 .envcheck.json
+doctor-cache.json
+doctor-cache.json.*.tmp
+
+# Runtime output if framesDir is placed in this checkout
+BV??????????/*/cache/
+BV??????????/*/frames-*/
+BV??????????/*/asr-*/
 
 # 本地 ASR 模型与二进制（用户自行下载，不入库）
 ggml-*.bin

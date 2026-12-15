@@ -1,12 +1,12 @@
 // dsh-bilibili 单元测试（零依赖，不联网）：纯函数覆盖
-// 运行：node --test test/   （或 npm test）
+// 运行：node --test test/unit.test.mjs （完整测试用 npm test）
 // 网络相关（真实提取/ASR/ffmpeg）不在此套件内，保留为手动验证。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { selectKeyframeTimestamps, formatTime } from "../lib/keyframes.js";
-import { parseSubtitleBody, nearestSubtitleText, guessStreamExt, parseWhisperTime, parseWhisperJson, resolveWhisperModel, parseSherpaText, parseSherpaResults, buildWhisperArgs, buildSherpaArgs, resolveVisionModel, buildVisionRequest, parseChatCompletion, DEFAULT_VISION_PROMPT, resolveVisionBaseUrl, resolveVisionPrompt, parseCitationHint, VISION_PROMPT_SHORT, pickNearestPeak, parseBlurMetadata, normalizeRequestedTimestamps } from "../lib/extractor.js";
-import { formatExtraction, capTranscriptSmart, pickDanmakuPeaks, formatEnvironment, renderEnvReport } from "../lib/format.js";
+import { parseSubtitleBody, nearestSubtitleText, guessStreamExt, parseWhisperTime, parseWhisperJson, resolveWhisperModel, parseSherpaText, parseSherpaResults, buildWhisperArgs, buildSherpaArgs, resolveVisionModel, buildVisionRequest, parseChatCompletion, DEFAULT_VISION_PROMPT, resolveVisionBaseUrl, resolveVisionPrompt, parseCitationHint, VISION_PROMPT_SHORT, pickNearestPeak, parseBlurMetadata, normalizeRequestedTimestamps, parseViewPoints } from "../lib/extractor.js";
+import { formatExtraction, capTranscriptSmart, pickDanmakuPeaks, formatEnvironment, renderEnvReport, formatTranscriptWithTimestamps } from "../lib/format.js";
 import { summarizeChecks, ASR_PROVIDERS } from "../lib/envcheck.js";
 import { readFileSync } from "node:fs";
 
@@ -52,7 +52,10 @@ test("无字幕：场景峰优先 + 均匀补齐", () => {
 
 test("全空输入不崩溃", () => {
   assert.deepEqual(selectKeyframeTimestamps([], 0, 6), []);
-  assert.deepEqual(selectKeyframeTimestamps(undefined, 10, 3), []);
+});
+
+test("短视频没有场景峰时抓取中间帧", () => {
+  assert.deepEqual(selectKeyframeTimestamps(undefined, 10, 3).map((frame) => frame.time), [5]);
 });
 
 test("formatTime", () => {
@@ -72,6 +75,17 @@ test("parseSubtitleBody：跳空段 + 拼文", () => {
   assert.equal(parsed.segments.length, 2, "blank skipped");
   assert.equal(parsed.text, "第一句\n第二句");
   assert.deepEqual(parsed.segments[1], { start: 10, end: 14, text: "第二句" });
+});
+
+test("parseSubtitleBody：忽略无效段并按播放时间排列", () => {
+  const { segments, text } = parseSubtitleBody({ body: [
+    { from: "3", to: 4, content: "第二段" },
+    null,
+    { from: 1, to: 2, content: "第一段" },
+    { from: 5, to: 4, content: "无效" },
+  ] });
+  assert.deepEqual(segments.map((item) => item.start), [1, 3]);
+  assert.equal(text, "第一段\n第二段");
 });
 
 test("nearestSubtitleText：±2s 窗口", () => {
@@ -265,6 +279,20 @@ test("capTranscriptSmart：长文稿保骨架（前部完整 + 时间索引）",
   assert.ok(out.includes("[95:00]"), "late-section bucket head discoverable in index");
 });
 
+test("Issue #4：提示准确报告正文中实际省略的长度", () => {
+  const text = "字".repeat(20_000);
+  const output = capTranscriptSmart([{ start: 600, text: "后段索引" }], text, 8_000);
+  const marker = /\n\n\[\.\.\. truncated (\d+) chars\]/.exec(output);
+  assert.ok(marker);
+  const kept = output.slice(0, marker.index);
+  assert.ok(text.startsWith(kept));
+  assert.equal(Number(marker[1]), text.length - kept.length);
+  assert.match(output, /\[10:00\] 后段索引/);
+  assert.equal(capTranscriptSmart([], "短文", 8_000), "短文");
+  assert.equal(capTranscriptSmart([], text.slice(0, 8_000), 8_000), text.slice(0, 8_000));
+  assert.match(formatExtraction({ success: true, metadata: { description: "x".repeat(501) } }), /truncated 1 chars/);
+});
+
 test("pickDanmakuPeaks：密度峰采样（片头弹幕不霸榜）", () => {
   const samples = [];
   for (let i = 0; i < 40; i++) samples.push({ time: i, text: "来了" + i });
@@ -424,8 +452,115 @@ test("parseSherpaResults：BPE 词首符号转空格、特殊标签去掉", () =
   assert.deepEqual(parseSherpaResults(stdout).map((s) => s.text), ["hello world"]);
 });
 
-test("DSH 兼容：engines.dsh 覆盖 0.2.x", () => {
+test("DSH 兼容：engines.dsh 和工具 peer 依赖覆盖 0.3.x", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(typeof pkg.engines?.dsh, "string");
-  assert.ok(pkg.engines.dsh.includes("<0.3.0-0"));
+  assert.equal(pkg.engines?.dsh, "^0.3.0-rc.2");
+  assert.equal(pkg.peerDependencies?.["@deepseek-ai/dsh-tools"], "^0.3.0-rc.2");
+});
+
+test("parseViewPoints：解析并排序原生章节，过滤无效条目", () => {
+  const chapters = parseViewPoints([
+    { from: 120, to: 200, content: "  第二章  " },
+    { from: -1, to: 10, content: "无效时间" },
+    { from: 10, to: 50, content: "" },
+    { from: 0, to: "bad", content: "开场" },
+  ]);
+  assert.deepEqual(chapters, [
+    { start: 0, end: 0, title: "开场" },
+    { start: 120, end: 200, title: "第二章" },
+  ]);
+  assert.deepEqual(parseViewPoints(null), []);
+});
+
+test("formatTranscriptWithTimestamps：15s 锚点、>=4s 字幕空档与无时间戳回退", () => {
+  const out = formatTranscriptWithTimestamps([
+    { start: 0, end: 3, text: "第一句" },
+    { start: 3.5, end: 14, text: "第二句" },
+    { start: 16, end: 18, text: "跨过15秒" },
+    { start: 24.4, end: 26, text: "静默演示" },
+  ], "fallback");
+  assert.deepEqual(out.split("\n"), [
+    "[0:00] 第一句 第二句",
+    "[0:16] 跨过15秒",
+    "[0:24 · 字幕空档 6s] 静默演示",
+  ]);
+  assert.equal(formatTranscriptWithTimestamps([], "纯文本"), "纯文本");
+  assert.equal(formatTranscriptWithTimestamps([{ start: 0, end: 0, text: "无时间戳" }], "无时间戳"), "无时间戳");
+});
+
+test("formatExtraction：输出 URL、日期、原生章节、时间戳文稿与按需视觉尾注", () => {
+  const base = {
+    success: true,
+    bvid: "BV1TEST12345",
+    extracted_at: "2026-12-12T03:00:00.000Z",
+    metadata: {
+      title: "测试",
+      url: "https://www.bilibili.com/video/BV1TEST12345?p=2",
+      uploader: { name: "up" },
+      duration: 90,
+      pubdate: 1796979600,
+      category: "",
+      pages: 2,
+      page: 2,
+      stats: {},
+    },
+    chapters: [{ start: 0, end: 45, title: "第一章" }, { start: 45, end: 90, title: "第二章" }],
+    transcript: {
+      source: "subtitle",
+      language: "zh",
+      text: "开场\n演示",
+      segments: [{ start: 0, end: 2, text: "开场" }, { start: 20, end: 25, text: "演示" }],
+      total_segments: 2,
+      note: "",
+    },
+    frames: {
+      enabled: true,
+      strategy: "requested timestamps",
+      mode: "local",
+      frames: [{ time: 20, reason: "requested timestamp", has_image: true, path: "C:/f.jpg" }],
+    },
+  };
+  const noVisionText = formatExtraction(base);
+  assert.ok(noVisionText.includes("URL: https://www.bilibili.com/video/BV1TEST12345?p=2"));
+  assert.ok(noVisionText.includes("Dates: published 2026-12-11 | extracted 2026-12-12"));
+  assert.ok(!noVisionText.includes("Category: unknown"));
+  assert.ok(noVisionText.includes("--- Native chapters ---"));
+  assert.ok(noVisionText.includes("[0:00-0:45] 第一章"));
+  assert.ok(noVisionText.includes("[0:00] 开场\n[0:20 · 字幕空档 18s] 演示"));
+  assert.ok(!noVisionText.includes("配图建议=适合"));
+
+  const withVision = {
+    ...base,
+    frames: {
+      ...base.frames,
+      frames: [{ time: 20, reason: "requested timestamp", has_image: true, path: "C:/f.jpg", description: "图表", citation_hint: "suitable" }],
+    },
+  };
+  assert.ok(formatExtraction(withVision).includes("配图建议=适合"));
+});
+
+test("renderEnvReport：区分待处理与纯信息提示计数", () => {
+  const healthyWithInfos = renderEnvReport({
+    checked_at: "2026-12-12T00:00:00.000Z",
+    summary: { ok: 6, info: 2 },
+    checks: [
+      { id: "ffmpeg", label: "FFmpeg", status: "ok", detail: "已安装" },
+      { id: "vision", label: "视觉服务", status: "info", detail: "未启用" },
+      { id: "credentials", label: "共享登录", status: "info", detail: "未登录", hint: "可扫码登录" },
+    ],
+  });
+  assert.ok(healthyWithInfos.includes("通过 6 项，待处理 0 项，提示 2 项"));
+  assert.ok(healthyWithInfos.includes("启用项全部通过"));
+  assert.doesNotMatch(renderEnvReport({ checks: [] }), /全部通过/);
+});
+
+test("定向抓帧的简短显示保留帧证据，不重复文稿首页和续读提示", () => {
+  const value = {
+    success: true, metadata: {}, transcript: { text: "长".repeat(30000) },
+    frames: { enabled: true, frames: [{ time: 104, subtitle_text: "关键数字", has_image: true, path: "shot.jpg" }] },
+  };
+  const text = formatExtraction(value, { framesOnly: true });
+  assert.match(text, /关键数字.*shot.jpg/);
+  assert.doesNotMatch(text, /transcript_cursor|长长长/);
+  assert.match(formatExtraction(value), /transcript_cursor/);
 });

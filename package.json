@@ -1,7 +1,7 @@
 {
   "name": "dsh-bilibili",
-  "version": "0.8.0",
-  "description": "DeepSeek Harness tool plugin: analyze Bilibili videos — transcript first, subtitle-driven keyframes, model summaries",
+  "version": "0.9.0",
+  "description": "Transcript-first Bilibili analysis for DeepSeek Harness with searchable transcripts and on-demand frame verification",
   "type": "module",
   "main": "lib/index.js",
   "files": [
@@ -10,6 +10,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
+    "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "license": "MIT",
@@ -19,17 +20,18 @@
     }
   },
   "engines": {
-    "dsh": ">=0.1.0-rc.6 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.6 <0.3.0-0",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-scope": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.5"
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
   },
   "dependencies": {
     "qrcode": "^1.5.4"
@@ -53,6 +55,7 @@
   },
   "author": "CZX2244",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "benchmark": "node bench/run.mjs"
   }
 }
