@@ -1,4 +1,3 @@
-// dsh-bilibili 单元测试（零依赖，不联网）：纯函数覆盖
 // 运行：node --test test/unit.test.mjs （完整测试用 npm test）
 // 网络相关（真实提取/ASR/ffmpeg）不在此套件内，保留为手动验证。
 
@@ -9,6 +8,7 @@ import { parseSubtitleBody, nearestSubtitleText, guessStreamExt, parseWhisperTim
 import { formatExtraction, capTranscriptSmart, pickDanmakuPeaks, formatEnvironment, renderEnvReport, formatTranscriptWithTimestamps } from "../lib/format.js";
 import { summarizeChecks, ASR_PROVIDERS } from "../lib/envcheck.js";
 import { readFileSync } from "node:fs";
+import semver from "semver";
 
 const SUBTITLE_SEGS = [
   { start: 0, end: 5, text: "大家好今天聊聊" },
@@ -452,10 +452,17 @@ test("parseSherpaResults：BPE 词首符号转空格、特殊标签去掉", () =
   assert.deepEqual(parseSherpaResults(stdout).map((s) => s.text), ["hello world"]);
 });
 
-test("DSH 兼容：engines.dsh 和工具 peer 依赖覆盖 0.3.x", () => {
+test("DSH 兼容：engines.dsh 和工具 peer 依赖覆盖 0.3.x 与全部 0.4.x 版本", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.engines?.dsh, "^0.3.0-rc.2");
-  assert.equal(pkg.peerDependencies?.["@deepseek-ai/dsh-tools"], "^0.3.0-rc.2");
+  const range = pkg.engines?.dsh;
+  assert.equal(range, pkg.peerDependencies?.["@deepseek-ai/dsh-tools"]);
+  const opts = { includePrerelease: true };
+  for (const version of ["0.3.0-rc.2", "0.3.0-rc.5", "0.4.0-alpha.1", "0.4.0-alpha.2", "0.4.0-alpha.3", "0.4.0-rc.1", "0.4.0-rc.2", "0.4.0", "0.4.1-alpha.1", "0.4.2"]) {
+    assert.equal(semver.satisfies(version, range, opts), true, version);
+  }
+  for (const version of ["0.1.0-rc.6", "0.2.2-rc.5", "0.5.0-0", "0.5.0"]) {
+    assert.equal(semver.satisfies(version, range, opts), false, version);
+  }
 });
 
 test("parseViewPoints：解析并排序原生章节，过滤无效条目", () => {

@@ -1,5 +1,15 @@
 # Changelog · 更新记录
 
+## 0.10.0
+
+### 中文
+
+- **兼容性**支持 DSH 0.4.x 的全部版本（含预发布，已实测至 0.4.1-alpha.1），同时保留 0.3.0-rc.2 及后续 0.3.x；声明范围与工具 peer 依赖放宽为 `>=0.3.0-rc.2 <0.5.0-0`，测试改用 0.4.0-rc.2。
+
+### English
+
+- **Compatibility** covers every DSH 0.4.x release including prereleases (verified through 0.4.1-alpha.1) while keeping 0.3.0-rc.2 and later 0.3.x; the declared range and tool peer dependency widen to `>=0.3.0-rc.2 <0.5.0-0`, and tests now target 0.4.0-rc.2.
+
 ## 0.9.0
 
 ### 中文
